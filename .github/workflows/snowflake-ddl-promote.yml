@@ -1,1 +1,105 @@
+name: Snowflake DDL CI/CD Pipeline
 
+on:
+  pull_request:
+    branches: [ qa, main ]
+    paths:
+      - 'migrations/**.sql'
+  push:
+    branches: [ qa, main ]
+    paths:
+      - 'migrations/**.sql'
+
+env:
+  SNOWFLAKE_ACCOUNT: "XXANWOS-EHC53867"
+
+  SNOWFLAKE_USER: "SVC_CICD_DEPLOYER"
+  SNOWFLAKE_ROLE: "CICD_DEPLOYER_ROLE"
+  SNOWFLAKE_WAREHOUSE: "DEMO_WH"
+  SNOWFLAKE_AUTHENTICATOR: "SNOWFLAKE_JWT"
+
+jobs:
+  validate-or-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Snowflake CLI
+        run: |
+          python -m pip install --upgrade pip
+          pip install snowflake-cli
+
+      - name: Write Private Key to Disk
+        run: |
+          mkdir -p ~/.snowflake/keys
+          echo "${{ secrets.SNOWFLAKE_PRIVATE_KEY }}" > ~/.snowflake/keys/rsa_key.p8
+          chmod 600 ~/.snowflake/keys/rsa_key.p8
+
+      - name: Determine Target Environment & Action
+        id: env_matrix
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "TARGET_ENV=dev_conn" >> $GITHUB_OUTPUT
+            echo "TARGET_DB=DEV_APP_DB" >> $GITHUB_OUTPUT
+            echo "DEPLOY_MODE=DRY_RUN" >> $GITHUB_OUTPUT
+          elif [ "${{ github.ref_name }}" = "qa" ]; then
+            echo "TARGET_ENV=qa_conn" >> $GITHUB_OUTPUT
+            echo "TARGET_DB=QA_APP_DB" >> $GITHUB_OUTPUT
+            echo "DEPLOY_MODE=APPLY" >> $GITHUB_OUTPUT
+          elif [ "${{ github.ref_name }}" = "main" ]; then
+            echo "TARGET_ENV=prod_conn" >> $GITHUB_OUTPUT
+            echo "TARGET_DB=PROD_APP_DB" >> $GITHUB_OUTPUT
+            echo "DEPLOY_MODE=APPLY" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Generate Snowflake Configuration
+        env:
+          PASSPHRASE: ${{ secrets.SNOWFLAKE_PRIVATE_KEY_PASSPHRASE }}
+        run: |
+          mkdir -p ~/.snowflake
+          cat <<EOF > ~/.snowflake/connections.toml
+          [default]
+          default_connection_name = "${{ steps.env_matrix.outputs.TARGET_ENV }}"
+
+          [${{ steps.env_matrix.outputs.TARGET_ENV }}]
+          account = "${{ env.SNOWFLAKE_ACCOUNT }}"
+          user = "${{ env.SNOWFLAKE_USER }}"
+          authenticator = "${{ env.SNOWFLAKE_AUTHENTICATOR }}"
+          private_key_file = "$HOME/.snowflake/keys/rsa_key.p8"
+          role = "${{ env.SNOWFLAKE_ROLE }}"
+          warehouse = "${{ env.SNOWFLAKE_WAREHOUSE }}"
+          database = "${{ steps.env_matrix.outputs.TARGET_DB }}"
+          schema = "APP_SCHEMA"
+          EOF
+
+      - name: Validate Connection
+        env:
+          SNOWFLAKE_PRIVATE_KEY_PASSPHRASE: ${{ secrets.SNOWFLAKE_PRIVATE_KEY_PASSPHRASE }}
+        run: |
+          snow connection test -c ${{ steps.env_matrix.outputs.TARGET_ENV }}
+
+      - name: Run Schema Migration Pipeline
+        env:
+          SNOWFLAKE_PRIVATE_KEY_PASSPHRASE: ${{ secrets.SNOWFLAKE_PRIVATE_KEY_PASSPHRASE }}
+        run: |
+          echo "Target Environment: ${{ steps.env_matrix.outputs.TARGET_ENV }}"
+          echo "Target Database: ${{ steps.env_matrix.outputs.TARGET_DB }}"
+          echo "Execution Mode: ${{ steps.env_matrix.outputs.DEPLOY_MODE }}"
+
+          # Process migration files in sorted order
+          for file in $(ls migrations/V*.sql | sort -V); do
+            echo "Processing migration: $file"
+            if [ "${{ steps.env_matrix.outputs.DEPLOY_MODE }}" = "DRY_RUN" ]; then
+              echo "Validating syntax for $file against DEV"
+              snow sql -c dev_conn -f "$file"
+            else
+              echo "Applying $file to ${{ steps.env_matrix.outputs.TARGET_DB }}"
+              snow sql -c ${{ steps.env_matrix.outputs.TARGET_ENV }} -f "$file"
+            fi
+          done
