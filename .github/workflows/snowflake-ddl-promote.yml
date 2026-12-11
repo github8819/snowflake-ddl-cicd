@@ -4,15 +4,15 @@ on:
   pull_request:
     branches: [ qa, main ]
     paths:
-      - 'migrations/**.sql'
+      - 'migrations/**/*.sql'
   push:
     branches: [ qa, main ]
     paths:
-      - 'migrations/**.sql'
+      - 'migrations/**/*.sql'
+  workflow_dispatch:
 
 env:
-  SNOWFLAKE_ACCOUNT: "XXANWOS-EHC53867"
-
+  SNOWFLAKE_ACCOUNT: "RGRJYHT-FV16105"
   SNOWFLAKE_USER: "SVC_CICD_DEPLOYER"
   SNOWFLAKE_ROLE: "CICD_DEPLOYER_ROLE"
   SNOWFLAKE_WAREHOUSE: "DEMO_WH"
@@ -59,8 +59,6 @@ jobs:
           fi
 
       - name: Generate Snowflake Configuration
-        env:
-          PASSPHRASE: ${{ secrets.SNOWFLAKE_PRIVATE_KEY_PASSPHRASE }}
         run: |
           mkdir -p ~/.snowflake
           cat <<EOF > ~/.snowflake/connections.toml
@@ -72,27 +70,24 @@ jobs:
           user = "${{ env.SNOWFLAKE_USER }}"
           authenticator = "${{ env.SNOWFLAKE_AUTHENTICATOR }}"
           private_key_file = "$HOME/.snowflake/keys/rsa_key.p8"
+          private_key_passphrase = "${{ secrets.SNOWFLAKE_PRIVATE_KEY_PASSPHRASE }}"
           role = "${{ env.SNOWFLAKE_ROLE }}"
           warehouse = "${{ env.SNOWFLAKE_WAREHOUSE }}"
           database = "${{ steps.env_matrix.outputs.TARGET_DB }}"
           schema = "APP_SCHEMA"
           EOF
+          chmod 600 ~/.snowflake/connections.toml
 
       - name: Validate Connection
-        env:
-          SNOWFLAKE_PRIVATE_KEY_PASSPHRASE: ${{ secrets.SNOWFLAKE_PRIVATE_KEY_PASSPHRASE }}
         run: |
           snow connection test -c ${{ steps.env_matrix.outputs.TARGET_ENV }}
 
       - name: Run Schema Migration Pipeline
-        env:
-          SNOWFLAKE_PRIVATE_KEY_PASSPHRASE: ${{ secrets.SNOWFLAKE_PRIVATE_KEY_PASSPHRASE }}
         run: |
           echo "Target Environment: ${{ steps.env_matrix.outputs.TARGET_ENV }}"
           echo "Target Database: ${{ steps.env_matrix.outputs.TARGET_DB }}"
           echo "Execution Mode: ${{ steps.env_matrix.outputs.DEPLOY_MODE }}"
 
-          # Process migration files in sorted order
           for file in $(ls migrations/V*.sql | sort -V); do
             echo "Processing migration: $file"
             if [ "${{ steps.env_matrix.outputs.DEPLOY_MODE }}" = "DRY_RUN" ]; then
