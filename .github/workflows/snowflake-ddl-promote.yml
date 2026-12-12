@@ -56,6 +56,10 @@ jobs:
             echo "TARGET_ENV=prod_conn" >> $GITHUB_OUTPUT
             echo "TARGET_DB=PROD_APP_DB" >> $GITHUB_OUTPUT
             echo "DEPLOY_MODE=APPLY" >> $GITHUB_OUTPUT
+          else
+            echo "TARGET_ENV=dev_conn" >> $GITHUB_OUTPUT
+            echo "TARGET_DB=DEV_APP_DB" >> $GITHUB_OUTPUT
+            echo "DEPLOY_MODE=DRY_RUN" >> $GITHUB_OUTPUT
           fi
 
       - name: Generate Snowflake Configuration
@@ -80,7 +84,7 @@ jobs:
 
       - name: Validate Connection
         run: |
-          snow connection test -c ${{ steps.env_matrix.outputs.TARGET_ENV }}
+          snow connection test -c "${{ steps.env_matrix.outputs.TARGET_ENV }}"
 
       - name: Run Schema Migration Pipeline
         run: |
@@ -92,9 +96,9 @@ jobs:
             echo "Processing migration: $file"
             if [ "${{ steps.env_matrix.outputs.DEPLOY_MODE }}" = "DRY_RUN" ]; then
               echo "Validating syntax for $file against DEV"
-              snow sql -c dev_conn -f "$file"
+              snow sql -c "${{ steps.env_matrix.outputs.TARGET_ENV }}" -f "$file"
             else
               echo "Applying $file to ${{ steps.env_matrix.outputs.TARGET_DB }}"
-              snow sql -c ${{ steps.env_matrix.outputs.TARGET_ENV }} -f "$file"
+              snow sql -c "${{ steps.env_matrix.outputs.TARGET_ENV }}" -f "$file"
             fi
           done
